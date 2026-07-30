@@ -1,0 +1,1117 @@
+from datetime import datetime
+import sqlite3
+import tkinter as tk
+from tkinter import messagebox, ttk
+import urllib.parse
+
+# Intentar importar librerías opcionales para generar imágenes o desplegar en web (ej. Streamlit o Pillow)
+try:
+  from PIL import Image, ImageDraw, ImageFont
+
+  CON_PIL = True
+except ImportError:
+  CON_PIL = False
+
+# --- CONFIGURACIÓN DE BASE DE DATOS ---
+CONEXION = "sistema_maquinas.db"
+
+
+def inicializar_bd():
+  conexion = sqlite3.connect(CONEXION)
+  cursor = conexion.cursor()
+
+  # Tabla de Usuarios
+  cursor.execute("""
+        CREATE TABLE IF NOT EXISTS usuarios (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            usuario TEXT UNIQUE NOT NULL,
+            clave TEXT NOT NULL,
+            rol TEXT NOT NULL
+        )
+    """)
+  cursor.execute("SELECT COUNT(*) FROM usuarios")
+  if cursor.fetchone()[0] == 0:
+    cursor.execute(
+        "INSERT INTO usuarios (usuario, clave, rol) VALUES (?, ?, ?)",
+        ("admin", "1234", "dueño"),
+    )
+    cursor.execute(
+        "INSERT INTO usuarios (usuario, clave, rol) VALUES (?, ?, ?)",
+        ("alvaro", "1234", "empleado"),
+    )
+
+  # Tabla de Colmados (Ubicaciones)
+  cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ubicaciones (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nombre TEXT NOT NULL,
+            propietario TEXT,
+            telefono TEXT,
+            direccion TEXT,
+            porcentaje_colmado REAL DEFAULT 35.0,
+            porcentaje_empleado REAL DEFAULT 15.0
+        )
+    """)
+
+  # Tabla de Cuadres (Cortes)
+  cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cortes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fecha TEXT,
+            ubicacion TEXT,
+            empleado TEXT,
+            bruto REAL,
+            colmado_monto REAL,
+            empleado_monto REAL,
+            maquina_monto REAL
+        )
+    """)
+  conexion.commit()
+  conexion.close()
+
+
+inicializar_bd()
+
+
+# --- VENTANA DE CAMBIO DE CONTRASEÑA ---
+class CambiarPasswordVentana:
+
+  def __init__(self, parent, usuario_actual):
+    self.top = tk.Toplevel(parent)
+    self.top.title("🔑 Cambiar Contraseña")
+    self.top.geometry("360x320")
+    self.top.config(bg="#1e293b")
+    self.top.resizable(False, False)
+    self.top.grab_set()
+
+    tk.Label(
+        self.top,
+        text="Cambiar Contraseña",
+        font=("Segoe UI", 14, "bold"),
+        bg="#1e293b",
+        fg="#f8fafc",
+    ).pack(pady=(20, 10))
+
+    tk.Label(
+        self.top,
+        text="Contraseña Actual:",
+        font=("Segoe UI", 10, "bold"),
+        bg="#1e293b",
+        fg="#cbd5e1",
+    ).pack(anchor="w", padx=30)
+    self.e_actual = tk.Entry(
+        self.top,
+        font=("Segoe UI", 11),
+        bg="#0f172a",
+        fg="#ffffff",
+        insertbackground="white",
+        show="*",
+        relief="flat",
+    )
+    self.e_actual.pack(fill="x", padx=30, ipady=4, pady=(5, 10))
+
+    tk.Label(
+        self.top,
+        text="Nueva Contraseña:",
+        font=("Segoe UI", 10, "bold"),
+        bg="#1e293b",
+        fg="#cbd5e1",
+    ).pack(anchor="w", padx=30)
+    self.e_nueva = tk.Entry(
+        self.top,
+        font=("Segoe UI", 11),
+        bg="#0f172a",
+        fg="#ffffff",
+        insertbackground="white",
+        show="*",
+        relief="flat",
+    )
+    self.e_nueva.pack(fill="x", padx=30, ipady=4, pady=(5, 20))
+
+    tk.Button(
+        self.top,
+        text="Actualizar Contraseña",
+        font=("Segoe UI", 10, "bold"),
+        bg="#6366f1",
+        fg="white",
+        relief="flat",
+        cursor="hand2",
+        command=lambda: self.guardar_cambio(usuario_actual),
+    ).pack(fill="x", padx=30, ipady=8)
+
+  def guardar_cambio(self, usuario):
+    act = self.e_actual.get().strip()
+    nue = self.e_nueva.get().strip()
+
+    if not act or not nue:
+      messagebox.showerror("Error", "Complete todos los campos.")
+      return
+
+    try:
+      conexion = sqlite3.connect(CONEXION)
+      cursor = conexion.cursor()
+      cursor.execute(
+          "SELECT * FROM usuarios WHERE usuario = ? AND clave = ?",
+          (usuario, act),
+      )
+      if not cursor.fetchone():
+        conexion.close()
+        messagebox.showerror("Error", "La contraseña actual es incorrecta.")
+        return
+
+      cursor.execute(
+          "UPDATE usuarios SET clave = ? WHERE usuario = ?", (nue, usuario)
+      )
+      conexion.commit()
+      conexion.close()
+      messagebox.showinfo("Éxito", "Contraseña actualizada correctamente.")
+      self.top.destroy()
+    except Exception as e:
+      messagebox.showerror("Error", str(e))
+
+
+# --- VENTANA DE LOGIN ---
+class LoginVentana:
+
+  def __init__(self, root):
+    self.root = root
+    self.root.title("🔐 Acceso - Control de Cuadres")
+    self.root.geometry("420x450")
+    self.root.config(bg="#0f172a")
+    self.root.resizable(False, False)
+
+    card = tk.Frame(root, bg="#1e293b", bd=0, relief="flat")
+    card.place(relx=0.5, rely=0.5, anchor="center", width=360, height=390)
+
+    tk.Label(
+        card,
+        text="SISTEMA DE CUADRES",
+        font=("Segoe UI", 16, "bold"),
+        bg="#1e293b",
+        fg="#f8fafc",
+    ).pack(pady=(25, 5))
+    tk.Label(
+        card,
+        text="Ingrese sus credenciales de acceso",
+        font=("Segoe UI", 9),
+        bg="#1e293b",
+        fg="#94a3b8",
+    ).pack(pady=(0, 20))
+
+    tk.Label(
+        card,
+        text="Usuario",
+        font=("Segoe UI", 10, "bold"),
+        bg="#1e293b",
+        fg="#cbd5e1",
+    ).pack(anchor="w", padx=30)
+    self.entry_user = tk.Entry(
+        card,
+        font=("Segoe UI", 11),
+        bg="#0f172a",
+        fg="#ffffff",
+        insertbackground="white",
+        relief="flat",
+    )
+    self.entry_user.pack(fill="x", padx=30, ipady=6, pady=(5, 15))
+
+    tk.Label(
+        card,
+        text="Contraseña",
+        font=("Segoe UI", 10, "bold"),
+        bg="#1e293b",
+        fg="#cbd5e1",
+    ).pack(anchor="w", padx=30)
+    self.entry_pass = tk.Entry(
+        card,
+        font=("Segoe UI", 11),
+        bg="#0f172a",
+        fg="#ffffff",
+        insertbackground="white",
+        show="*",
+        relief="flat",
+    )
+    self.entry_pass.pack(fill="x", padx=30, ipady=6, pady=(5, 25))
+
+    btn_ingresar = tk.Button(
+        card,
+        text="INGRESAR AL SISTEMA",
+        font=("Segoe UI", 11, "bold"),
+        bg="#6366f1",
+        fg="white",
+        activebackground="#4f46e5",
+        activeforeground="white",
+        relief="flat",
+        cursor="hand2",
+        command=self.verificar_login,
+    )
+    btn_ingresar.pack(fill="x", padx=30, ipady=8)
+
+    tk.Label(
+        root,
+        text=(
+            "Creado por Allender Guzman Rosa\nTodos los derechos reservados ©"
+            " 2026"
+        ),
+        font=("Segoe UI", 8),
+        bg="#0f172a",
+        fg="#64748b",
+    ).pack(side="bottom", pady=10)
+
+  def verificar_login(self):
+    u = self.entry_user.get().strip()
+    p = self.entry_pass.get().strip()
+
+    if not u or not p:
+      messagebox.showerror("Error", "Complete todos los campos.")
+      return
+
+    try:
+      conexion = sqlite3.connect(CONEXION)
+      cursor = conexion.cursor()
+      cursor.execute(
+          "SELECT rol FROM usuarios WHERE usuario = ? AND clave = ?", (u, p)
+      )
+      res = cursor.fetchone()
+      conexion.close()
+
+      if res:
+        rol = res[0]
+        self.root.destroy()
+        iniciar_sistema_principal(u, rol)
+      else:
+        messagebox.showerror(
+            "Acceso Denegado", "Usuario o contraseña incorrectos."
+        )
+    except Exception as e:
+      messagebox.showerror("Error de Base de Datos", str(e))
+
+
+# --- SISTEMA PRINCIPAL ---
+def iniciar_sistema_principal(usuario_actual, rol_actual):
+  root = tk.Tk()
+  root.title(
+      f"Control de Cuadres y Máquinas - Sesión: {usuario_actual.capitalize()}"
+      f" ({rol_actual.upper()})"
+  )
+  root.geometry("1100x750")
+  root.config(bg="#f1f5f9")
+
+  style = ttk.Style()
+  style.theme_use("clam")
+  style.configure("TNotebook", background="#f1f5f9", borderwidth=0)
+  style.configure(
+      "TNotebook.Tab",
+      font=("Segoe UI", 10, "bold"),
+      padding=[18, 10],
+      background="#cbd5e1",
+      foreground="#334155",
+  )
+  style.map(
+      "TNotebook.Tab",
+      background=[("selected", "#6366f1")],
+      foreground=[("selected", "#ffffff")],
+  )
+
+  notebook = ttk.Notebook(root)
+  notebook.pack(fill="both", expand=True, padx=15, pady=15)
+
+  # ================= PESTAÑA 1: REALIZAR CUADRE =================
+  tab_cuadre = ttk.Frame(notebook)
+  notebook.add(tab_cuadre, text="  💵 Realizar Cuadre  ")
+
+  tk.Label(
+      tab_cuadre,
+      text="Registrar Nuevo Cuadre Diario",
+      font=("Segoe UI", 16, "bold"),
+      bg="#f1f5f9",
+      fg="#0f172a",
+  ).pack(anchor="w", padx=25, pady=(20, 10))
+
+  card_cuadre = tk.Frame(tab_cuadre, bg="#ffffff", bd=1, relief="solid")
+  card_cuadre.pack(fill="x", padx=25, pady=10, ipady=15, ipadx=15)
+
+  tk.Label(
+      card_cuadre,
+      text="Seleccionar Colmado / Ubicación:",
+      font=("Segoe UI", 11, "bold"),
+      bg="#ffffff",
+      fg="#334155",
+  ).grid(row=0, column=0, sticky="w", pady=12, padx=15)
+
+  def actualizar_combo_ubicaciones():
+    try:
+      conexion = sqlite3.connect(CONEXION)
+      cursor = conexion.cursor()
+      cursor.execute("SELECT nombre FROM ubicaciones")
+      cols = [r[0] for r in cursor.fetchall()]
+      conexion.close()
+      combo_ubicacion["values"] = cols
+      if cols:
+        combo_ubicacion.current(0)
+      else:
+        combo_ubicacion.set("")
+    except Exception:
+      pass
+
+  combo_ubicacion = ttk.Combobox(
+      card_cuadre, font=("Segoe UI", 11), state="readonly", width=32
+  )
+  combo_ubicacion.grid(row=0, column=1, pady=12, padx=15)
+  actualizar_combo_ubicaciones()
+
+  tk.Label(
+      card_cuadre,
+      text="Monto Total Recaudado (Bruto $):",
+      font=("Segoe UI", 11, "bold"),
+      bg="#ffffff",
+      fg="#334155",
+  ).grid(row=1, column=0, sticky="w", pady=12, padx=15)
+  entry_bruto = tk.Entry(
+      card_cuadre, font=("Segoe UI", 11), width=34, relief="solid", bd=1
+  )
+  entry_bruto.grid(row=1, column=1, pady=12, padx=15)
+
+  lbl_resultado = tk.Label(
+      tab_cuadre,
+      text="",
+      font=("Segoe UI", 11, "bold"),
+      bg="#f1f5f9",
+      fg="#047857",
+      justify="left",
+  )
+  lbl_resultado.pack(anchor="w", padx=40, pady=15)
+
+  def guardar_cuadre_func():
+    ub = combo_ubicacion.get()
+    bruto_txt = entry_bruto.get().strip()
+
+    if not ub:
+      messagebox.showerror(
+          "Error", "Debe seleccionar un colmado disponible."
+      )
+      return
+    try:
+      bruto = float(bruto_txt)
+    except ValueError:
+      messagebox.showerror("Error", "Ingrese un monto numérico válido.")
+      return
+
+    try:
+      conexion = sqlite3.connect(CONEXION)
+      cursor = conexion.cursor()
+      cursor.execute(
+          "SELECT porcentaje_colmado, porcentaje_empleado FROM ubicaciones WHERE"
+          " nombre = ?",
+          (ub,),
+      )
+      res_ub = cursor.fetchone()
+      conexion.close()
+
+      p_col, p_emp = res_ub if res_ub else (35.0, 15.0)
+
+      colmado_m = bruto * (p_col / 100.0)
+      empleado_m = bruto * (p_emp / 100.0)
+      maquina_m = bruto - (colmado_m + empleado_m)
+
+      fecha_actual = datetime.now().strftime("%Y-%m-%d")
+
+      conexion = sqlite3.connect(CONEXION)
+      cursor = conexion.cursor()
+      cursor.execute(
+          """
+                INSERT INTO cortes (fecha, ubicacion, empleado, bruto, colmado_monto, empleado_monto, maquina_monto)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+          (
+              fecha_actual,
+              ub,
+              usuario_actual,
+              bruto,
+              colmado_m,
+              empleado_m,
+              maquina_m,
+          ),
+      )
+      conexion.commit()
+      conexion.close()
+
+      lbl_resultado.config(
+          text=(
+              f"✅ ¡Cuadre registrado con éxito y guardado en Base de Datos!\n"
+              f"• Monto Colmado ({p_col}%): ${colmado_m:,.2f}\n"
+              f"• Monto Empleado ({p_emp}%): ${empleado_m:,.2f}\n"
+              f"• Para el Sistema: ${maquina_m:,.2f}"
+          )
+      )
+      entry_bruto.delete(0, tk.END)
+      messagebox.showinfo(
+          "Éxito", "Cuadre guardado correctamente en la base de datos."
+      )
+    except Exception as e:
+      messagebox.showerror("Error", f"No se pudo guardar: {e}")
+
+  btn_accion_cuadre = tk.Frame(tab_cuadre, bg="#f1f5f9")
+  btn_accion_cuadre.pack(anchor="w", padx=40, pady=5)
+
+  tk.Button(
+      btn_accion_cuadre,
+      text="💾 Guardar y Calcular Cuadre",
+      font=("Segoe UI", 11, "bold"),
+      bg="#6366f1",
+      fg="white",
+      activebackground="#4f46e5",
+      activeforeground="white",
+      relief="flat",
+      cursor="hand2",
+      command=guardar_cuadre_func,
+  ).pack(side="left", ipadx=15, ipady=8)
+
+  # ================= PESTAÑA 2: VER CUADRES =================
+  tab_ver = ttk.Frame(notebook)
+  notebook.add(tab_ver, text="  📊 Ver Cuadres  ")
+
+  tk.Label(
+      tab_ver,
+      text="Historial General de Cuadres (Base de Datos)",
+      font=("Segoe UI", 16, "bold"),
+      bg="#f1f5f9",
+      fg="#0f172a",
+  ).pack(anchor="w", padx=25, pady=(15, 5))
+
+  cols_tabla = (
+      "ID",
+      "Fecha",
+      "Colmado",
+      "Empleado",
+      "Bruto",
+      "Colmado $",
+      "Sistema $",
+  )
+  tree_cuadres = ttk.Treeview(
+      tab_ver, columns=cols_tabla, show="headings", height=13
+  )
+  for col in cols_tabla:
+    tree_cuadres.heading(col, text=col)
+    tree_cuadres.column(col, width=120, anchor="center")
+  tree_cuadres.pack(fill="both", expand=True, padx=25, pady=5)
+
+  def cargar_registros():
+    for row in tree_cuadres.get_children():
+      tree_cuadres.delete(row)
+    try:
+      conexion = sqlite3.connect(CONEXION)
+      cursor = conexion.cursor()
+      if rol_actual == "empleado":
+        cursor.execute(
+            "SELECT id, fecha, ubicacion, empleado, bruto, colmado_monto,"
+            " maquina_monto FROM cortes WHERE empleado = ? ORDER BY id DESC",
+            (usuario_actual,),
+        )
+      else:
+        cursor.execute(
+            "SELECT id, fecha, ubicacion, empleado, bruto, colmado_monto,"
+            " maquina_monto FROM cortes ORDER BY id DESC"
+        )
+      for r in cursor.fetchall():
+        tree_cuadres.insert(
+            "",
+            tk.END,
+            values=(
+                r[0],
+                r[1],
+                r[2],
+                r[3],
+                f"${r[4]:,.2f}",
+                f"${r[5]:,.2f}",
+                f"${r[6]:,.2f}",
+            ),
+        )
+      conexion.close()
+    except Exception as e:
+      messagebox.showerror("Error", f"No se pudo cargar el historial: {e}")
+
+  def generar_imagen_cuadre(cid, fecha, colmado, emp, bruto, col_monto, emp_monto, sis_monto):
+    if not CON_PIL:
+      messagebox.showerror(
+          "Error",
+          "La librería Pillow no está instalada para generar imágenes JPG.",
+      )
+      return None
+
+    # Crear una imagen limpia tipo tarjeta de recibo
+    img_w, img_h = 600, 750
+    image = Image.new("RGB", (img_w, img_h), color="#1e293b")
+    draw = ImageDraw.Draw(image)
+
+    # Intentar usar fuente por defecto o del sistema
+    try:
+      font_title = ImageFont.truetype("arial.ttf", 22)
+      font_bold = ImageFont.truetype("arialbd.ttf", 14)
+      font_regular = ImageFont.truetype("arial.ttf", 14)
+    except IOError:
+      font_title = ImageFont.load_default()
+      font_bold = ImageFont.load_default()
+      font_regular = ImageFont.load_default()
+
+    # Dibujar elementos gráficos
+    draw.rectangle([(20, 20), (img_w - 20, img_h - 20)], fill="#0f172a", outline="#6366f1", width=2)
+    draw.text((40, 45), "REPORTE DE CUADRE - SISTEMA MAQUINAS", fill="#f8fafc", font=font_title)
+    draw.line([(40, 85), (img_w - 40, 85)], fill="#334155", width=2)
+
+    lineas = [
+        (f"ID Cuadre:", f"#{cid}"),
+        (f"Fecha:", f"{fecha}"),
+        (f"Colmado / Ubicación:", f"{colmado}"),
+        (f"Encargado / Empleado:", f"{emp}"),
+        (f"Monto Bruto:", f"{bruto}"),
+        (f"Pago Colmado:", f"{col_monto}"),
+        (f"Pago Empleado:", f"{emp_monto}"),
+        (f"Ganancia Sistema:", f"{sis_monto}"),
+    ]
+
+    y = 110
+    for label, val in lineas:
+      draw.text((40, y), label, fill="#94a3b8", font=font_regular)
+      draw.text((250, y), val, fill="#ffffff", font=font_bold)
+      y += 45
+
+    draw.line([(40, y + 10), (img_w - 40, y + 10)], fill="#334155", width=1)
+    draw.text((40, y + 30), "Documento generado automáticamente por el sistema.", fill="#64748b", font=font_regular)
+
+    nombre_archivo = f"cuadre_{cid}.jpg"
+    image.save(nombre_archivo, "JPEG")
+    return nombre_archivo
+
+  def compartir_whatsapp():
+    selected_item = tree_cuadres.selection()
+    if not selected_item:
+      messagebox.showwarning(
+          "Aviso", "Seleccione un cuadre de la tabla para compartir por WhatsApp."
+      )
+      return
+    item_data = tree_cuadres.item(selected_item)["values"]
+    if not item_data:
+      return
+
+    cid, fecha, colmado, emp, bruto, col_monto, sis_monto = item_data
+
+    try:
+      conexion = sqlite3.connect(CONEXION)
+      cursor = conexion.cursor()
+      cursor.execute("SELECT empleado_monto FROM cortes WHERE id = ?", (cid,))
+      res = cursor.fetchone()
+      conexion.close()
+      emp_monto = f"${res[0]:,.2f}" if res else "N/D"
+    except Exception:
+      emp_monto = "N/D"
+
+    # Generar la foto JPG
+    archivo_jpg = generar_imagen_cuadre(cid, fecha, colmado, emp, bruto, col_monto, emp_monto, sis_monto)
+    if archivo_jpg:
+      messagebox.showinfo(
+          "Imagen Creada",
+          f"Se ha generado la foto '{archivo_jpg}' exitosamente en la carpeta del programa.\nPuede adjuntarla y enviarla por WhatsApp.",
+      )
+
+    mensaje = (
+        f"📊 *REPORTE DE CUADRE - SISTEMA MÁQUINAS* 🎰\n"
+        f"-----------------------------------\n"
+        f"🆔 *ID Cuadre:* #{cid}\n"
+        f"📅 *Fecha:* {fecha}\n"
+        f"📍 *Colmado:* {colmado}\n"
+        f"👤 *Encargado:* {emp}\n"
+        f"💰 *Monto Bruto:* {bruto}\n"
+        f"🏪 *Pago Colmado:* {col_monto}\n"
+        f"👷‍♂️ *Pago Empleado:* {emp_monto}\n"
+        f"⚙️ *Ganancia Sistema:* {sis_monto}\n"
+        f"-----------------------------------\n"
+        f"_(Se ha generado el archivo JPG correspondiente)_"
+    )
+
+    url_whatsapp = (
+        f"https://api.whatsapp.com/send?text="
+        f"{urllib.parse.quote(mensaje)}"
+    )
+    import webbrowser
+
+    webbrowser.open(url_whatsapp)
+
+  btn_frame_ver = tk.Frame(tab_ver, bg="#f1f5f9")
+  btn_frame_ver.pack(anchor="w", padx=25, pady=10)
+
+  tk.Button(
+      btn_frame_ver,
+      text="🔄 Actualizar Historial",
+      font=("Segoe UI", 10, "bold"),
+      bg="#0ea5e9",
+      fg="white",
+      relief="flat",
+      cursor="hand2",
+      command=cargar_registros,
+  ).pack(side="left", padx=5, ipadx=10, ipady=6)
+
+  tk.Button(
+      btn_frame_ver,
+      text="📸 Generar JPG y Enviar por WhatsApp",
+      font=("Segoe UI", 10, "bold"),
+      bg="#22c55e",
+      fg="white",
+      relief="flat",
+      cursor="hand2",
+      command=compartir_whatsapp,
+  ).pack(side="left", padx=5, ipadx=10, ipady=6)
+
+  cargar_registros()
+
+  # ================= PESTAÑA 3: GESTIONAR COLMADOS (SOLO DUEÑO) =================
+  if rol_actual == "dueño":
+    tab_col = ttk.Frame(notebook)
+    notebook.add(tab_col, text="  📍 Gestionar Colmados  ")
+
+    tk.Label(
+        tab_col,
+        text="Administración de Colmados y Porcentajes",
+        font=("Segoe UI", 16, "bold"),
+        bg="#f1f5f9",
+        fg="#0f172a",
+    ).pack(anchor="w", padx=25, pady=(15, 5))
+
+    frame_col_form = tk.Frame(tab_col, bg="#ffffff", bd=1, relief="solid")
+    frame_col_form.pack(fill="x", padx=25, pady=10, ipady=12, ipadx=12)
+
+    id_colmado_seleccionado = tk.StringVar(value="")
+
+    tk.Label(
+        frame_col_form,
+        text="Nombre Colmado:",
+        font=("Segoe UI", 10, "bold"),
+        bg="#ffffff",
+        fg="#334155",
+    ).grid(row=0, column=0, sticky="w", padx=12, pady=8)
+    e_nom = tk.Entry(frame_col_form, font=("Segoe UI", 10), width=22)
+    e_nom.grid(row=0, column=1, padx=5, pady=8)
+
+    tk.Label(
+        frame_col_form,
+        text="Propietario:",
+        font=("Segoe UI", 10, "bold"),
+        bg="#ffffff",
+        fg="#334155",
+    ).grid(row=0, column=2, sticky="w", padx=12, pady=8)
+    e_prop = tk.Entry(frame_col_form, font=("Segoe UI", 10), width=22)
+    e_prop.grid(row=0, column=3, padx=5, pady=8)
+
+    tk.Label(
+        frame_col_form,
+        text="Teléfono:",
+        font=("Segoe UI", 10, "bold"),
+        bg="#ffffff",
+        fg="#334155",
+    ).grid(row=1, column=0, sticky="w", padx=12, pady=8)
+    e_tel = tk.Entry(frame_col_form, font=("Segoe UI", 10), width=22)
+    e_tel.grid(row=1, column=1, padx=5, pady=8)
+
+    tk.Label(
+        frame_col_form,
+        text="% Colmado:",
+        font=("Segoe UI", 10, "bold"),
+        bg="#ffffff",
+        fg="#334155",
+    ).grid(row=1, column=2, sticky="w", padx=12, pady=8)
+    e_pcol = tk.Entry(frame_col_form, font=("Segoe UI", 10), width=12)
+    e_pcol.insert(0, "35.0")
+    e_pcol.grid(row=1, column=3, sticky="w", padx=5, pady=8)
+
+    tk.Label(
+        frame_col_form,
+        text="% Empleado:",
+        font=("Segoe UI", 10, "bold"),
+        bg="#ffffff",
+        fg="#334155",
+    ).grid(row=2, column=2, sticky="w", padx=12, pady=8)
+    e_pemp = tk.Entry(frame_col_form, font=("Segoe UI", 10), width=12)
+    e_pemp.insert(0, "15.0")
+    e_pemp.grid(row=2, column=2, sticky="e", padx=5, pady=8)
+
+    cols_colmados = (
+        "ID",
+        "Nombre",
+        "Propietario",
+        "Teléfono",
+        "% Colmado",
+        "% Empleado",
+    )
+    tree_cols = ttk.Treeview(
+        tab_col, columns=cols_colmados, show="headings", height=8
+    )
+    for col in cols_colmados:
+      tree_cols.heading(col, text=col)
+      tree_cols.column(col, width=125, anchor="center")
+    tree_cols.pack(fill="both", expand=True, padx=25, pady=5)
+
+    def cargar_colmados_tabla():
+      for row in tree_cols.get_children():
+        tree_cols.delete(row)
+      try:
+        conexion = sqlite3.connect(CONEXION)
+        cursor = conexion.cursor()
+        cursor.execute(
+            "SELECT id, nombre, propietario, telefono, porcentaje_colmado,"
+            " porcentaje_empleado FROM ubicaciones"
+        )
+        for r in cursor.fetchall():
+          tree_cols.insert(
+              "",
+              tk.END,
+              values=(
+                  r[0],
+                  r[1],
+                  r[2] if r[2] else "",
+                  r[3] if r[3] else "",
+                  r[4],
+                  r[5],
+              ),
+          )
+        conexion.close()
+        actualizar_combo_ubicaciones()
+      except Exception as e:
+        messagebox.showerror("Error", f"No se pudieron cargar los colmados: {e}")
+
+    def seleccionar_colmado_tabla(event):
+      try:
+        selected_item = tree_cols.selection()
+        if selected_item:
+          item_data = tree_cols.item(selected_item)["values"]
+          if item_data:
+            id_colmado_seleccionado.set(str(item_data[0]))
+            e_nom.delete(0, tk.END)
+            e_nom.insert(0, str(item_data[1]))
+            e_prop.delete(0, tk.END)
+            e_prop.insert(0, str(item_data[2]) if item_data[2] != "None" else "")
+            e_tel.delete(0, tk.END)
+            e_tel.insert(0, str(item_data[3]) if item_data[3] != "None" else "")
+            e_pcol.delete(0, tk.END)
+            e_pcol.insert(0, str(item_data[4]))
+            e_pemp.delete(0, tk.END)
+            e_pemp.insert(0, str(item_data[5]))
+      except Exception:
+        pass
+
+    tree_cols.bind("<ButtonRelease-1>", seleccionar_colmado_tabla)
+
+    def limpiar_formulario_colmado():
+      id_colmado_seleccionado.set("")
+      e_nom.delete(0, tk.END)
+      e_prop.delete(0, tk.END)
+      e_tel.delete(0, tk.END)
+      e_pcol.delete(0, tk.END)
+      e_pcol.insert(0, "35.0")
+      e_pemp.delete(0, tk.END)
+      e_pemp.insert(0, "15.0")
+      try:
+        tree_cols.selection_remove(tree_cols.selection())
+      except Exception:
+        pass
+
+    def guardar_o_modificar_colmado():
+      nom = e_nom.get().strip()
+      prop = e_prop.get().strip()
+      tel = e_tel.get().strip()
+      cid = id_colmado_seleccionado.get().strip()
+
+      try:
+        pcol = float(e_pcol.get().strip())
+        pemp = float(e_pemp.get().strip())
+      except ValueError:
+        messagebox.showerror(
+            "Error", "Los porcentajes deben ser valores numéricos."
+        )
+        return
+
+      if not nom:
+        messagebox.showerror("Error", "El nombre del colmado es obligatorio.")
+        return
+
+      try:
+        conexion = sqlite3.connect(CONEXION)
+        cursor = conexion.cursor()
+
+        if cid:
+          cursor.execute(
+              """
+                      UPDATE ubicaciones 
+                      SET nombre = ?, propietario = ?, telefono = ?, porcentaje_colmado = ?, porcentaje_empleado = ?
+                      WHERE id = ?
+                  """,
+              (nom, prop, tel, pcol, pemp, cid),
+          )
+          messagebox.showinfo(
+              "Actualizado", f"Colmado '{nom}' modificado correctamente."
+          )
+        else:
+          cursor.execute(
+              """
+                      INSERT INTO ubicaciones (nombre, propietario, telefono, porcentaje_colmado, porcentaje_empleado)
+                      VALUES (?, ?, ?, ?, ?)
+                  """,
+              (nom, prop, tel, pcol, pemp),
+          )
+          messagebox.showinfo("Éxito", f"Colmado '{nom}' creado con éxito.")
+
+        conexion.commit()
+        conexion.close()
+        limpiar_formulario_colmado()
+        cargar_colmados_tabla()
+      except Exception as e:
+        messagebox.showerror("Error", f"No se pudo guardar: {e}")
+
+    def eliminar_colmado():
+      cid = id_colmado_seleccionado.get().strip()
+      if not cid:
+        messagebox.showwarning(
+            "Aviso", "Seleccione un colmado de la tabla para eliminarlo."
+        )
+        return
+
+      if messagebox.askyesno(
+          "Confirmar Eliminación",
+          "¿Está seguro de eliminar permanentemente este colmado?",
+      ):
+        try:
+          conexion = sqlite3.connect(CONEXION)
+          cursor = conexion.cursor()
+          cursor.execute("DELETE FROM ubicaciones WHERE id = ?", (cid,))
+          conexion.commit()
+          conexion.close()
+          messagebox.showinfo("Eliminado", "El colmado ha sido eliminado.")
+          limpiar_formulario_colmado()
+          cargar_colmados_tabla()
+        except Exception as e:
+          messagebox.showerror("Error", f"No se pudo eliminar: {e}")
+
+    btn_frame_col = tk.Frame(tab_col, bg="#f1f5f9")
+    btn_frame_col.pack(anchor="w", padx=25, pady=10)
+
+    tk.Button(
+        btn_frame_col,
+        text="💾 Guardar / Modificar Colmado",
+        font=("Segoe UI", 10, "bold"),
+        bg="#10b981",
+        fg="white",
+        relief="flat",
+        cursor="hand2",
+        command=guardar_o_modificar_colmado,
+    ).pack(side="left", padx=5, ipadx=10, ipady=6)
+
+    tk.Button(
+        btn_frame_col,
+        text="🗑️ Eliminar Seleccionado",
+        font=("Segoe UI", 10, "bold"),
+        bg="#ef4444",
+        fg="white",
+        relief="flat",
+        cursor="hand2",
+        command=eliminar_colmado,
+    ).pack(side="left", padx=5, ipadx=10, ipady=6)
+
+    tk.Button(
+        btn_frame_col,
+        text="🧹 Limpiar Campos",
+        font=("Segoe UI", 10, "bold"),
+        bg="#64748b",
+        fg="white",
+        relief="flat",
+        cursor="hand2",
+        command=limpiar_formulario_colmado,
+    ).pack(side="left", padx=5, ipadx=10, ipady=6)
+
+    cargar_colmados_tabla()
+
+  # ================= PESTAÑA 4: GESTIONAR EMPLEADOS (SOLO DUEÑO) =================
+  if rol_actual == "dueño":
+    tab_emp = ttk.Frame(notebook)
+    notebook.add(tab_emp, text="  👥 Gestionar Empleados  ")
+
+    tk.Label(
+        tab_emp,
+        text="Gestión de Empleados (Acceso Restringido: Solo Cuadres)",
+        font=("Segoe UI", 16, "bold"),
+        bg="#f1f5f9",
+        fg="#0f172a",
+    ).pack(anchor="w", padx=25, pady=(15, 5))
+
+    frame_emp_top = tk.Frame(tab_emp, bg="#f1f5f9")
+    frame_emp_top.pack(fill="x", padx=25, pady=5)
+
+    card_emp = tk.Frame(frame_emp_top, bg="#ffffff", bd=1, relief="solid")
+    card_emp.pack(side="left", fill="x", expand=True, ipady=10, ipadx=10)
+
+    tk.Label(
+        card_emp,
+        text="Usuario:",
+        font=("Segoe UI", 10, "bold"),
+        bg="#ffffff",
+        fg="#334155",
+    ).grid(row=0, column=0, sticky="w", padx=10, pady=8)
+    e_unew = tk.Entry(card_emp, font=("Segoe UI", 10), width=18)
+    e_unew.grid(row=0, column=1, padx=5, pady=8)
+
+    tk.Label(
+        card_emp,
+        text="Contraseña:",
+        font=("Segoe UI", 10, "bold"),
+        bg="#ffffff",
+        fg="#334155",
+    ).grid(row=0, column=2, sticky="w", padx=10, pady=8)
+    e_pnew = tk.Entry(card_emp, font=("Segoe UI", 10), width=18, show="*")
+    e_pnew.grid(row=0, column=3, padx=5, pady=8)
+
+    cols_empleados = ("ID", "Usuario", "Rol", "Enlace de Acceso Web")
+    tree_empleados = ttk.Treeview(
+        tab_emp, columns=cols_empleados, show="headings", height=8
+    )
+    for col in cols_empleados:
+      tree_empleados.heading(col, text=col)
+      tree_empleados.column(col, width=150, anchor="center")
+    tree_empleados.column("Enlace de Acceso Web", width=250, anchor="center")
+    tree_empleados.pack(fill="both", expand=True, padx=25, pady=5)
+
+    def cargar_lista_empleados():
+      for row in tree_empleados.get_children():
+        tree_empleados.delete(row)
+      try:
+        conexion = sqlite3.connect(CONEXION)
+        cursor = conexion.cursor()
+        cursor.execute("SELECT id, usuario, rol FROM usuarios")
+        for r in cursor.fetchall():
+          link_web = f"http://localhost:8501/?user={r[1]}"
+          tree_empleados.insert(
+              "", tk.END, values=(r[0], r[1], r[2], link_web)
+          )
+        conexion.close()
+      except Exception as e:
+        messagebox.showerror("Error", f"No se pudieron cargar empleados: {e}")
+
+    def registrar_empleado():
+      un = e_unew.get().strip()
+      pn = e_pnew.get().strip()
+      if not un or not pn:
+        messagebox.showerror("Error", "Complete todos los campos.")
+        return
+      try:
+        conexion = sqlite3.connect(CONEXION)
+        cursor = conexion.cursor()
+        # Se registra estrictamente con rol 'empleado' (acceso exclusivo a hacer cuadre y ver sus propios cuadres)
+        cursor.execute(
+            "INSERT INTO usuarios (usuario, clave, rol) VALUES (?, ?, 'empleado')",
+            (un, pn),
+        )
+        conexion.commit()
+        conexion.close()
+        messagebox.showinfo(
+            "Éxito",
+            f"Empleado '{un}' creado correctamente.\nTendrá acceso exclusivo"
+            " para realizar y ver sus cuadres.",
+        )
+        e_unew.delete(0, tk.END)
+        e_pnew.delete(0, tk.END)
+        cargar_lista_empleados()
+      except sqlite3.IntegrityError:
+        messagebox.showerror("Error", "El nombre de usuario ya existe.")
+      except Exception as e:
+        messagebox.showerror("Error", str(e))
+
+    def eliminar_empleado():
+      selected = tree_empleados.selection()
+      if not selected:
+        messagebox.showwarning(
+            "Aviso", "Seleccione un usuario de la lista para eliminar."
+        )
+        return
+      item_vals = tree_empleados.item(selected)["values"]
+      uid, u_nombre, u_rol = item_vals[0], item_vals[1], item_vals[2]
+
+      if u_rol == "dueño":
+        messagebox.showerror(
+            "Acción Denegada",
+            "No se puede eliminar la cuenta principal del dueño.",
+        )
+        return
+
+      if messagebox.askyesno(
+          "Confirmar",
+          f"¿Está seguro de eliminar al empleado '{u_nombre}'?",
+      ):
+        try:
+          conexion = sqlite3.connect(CONEXION)
+          cursor = conexion.cursor()
+          cursor.execute("DELETE FROM usuarios WHERE id = ?", (uid,))
+          conexion.commit()
+          conexion.close()
+          messagebox.showinfo("Eliminado", "Usuario eliminado correctamente.")
+          cargar_lista_empleados()
+        except Exception as e:
+          messagebox.showerror("Error", f"No se pudo eliminar: {e}")
+
+    btn_frame_emp = tk.Frame(tab_emp, bg="#f1f5f9")
+    btn_frame_emp.pack(anchor="w", padx=25, pady=10)
+
+    tk.Button(
+        btn_frame_emp,
+        text="✨ Registrar Empleado (Solo Cuadres)",
+        font=("Segoe UI", 10, "bold"),
+        bg="#0ea5e9",
+        fg="white",
+        relief="flat",
+        cursor="hand2",
+        command=registrar_empleado,
+    ).pack(side="left", padx=5, ipadx=10, ipady=6)
+
+    tk.Button(
+        btn_frame_emp,
+        text="🗑️ Eliminar Usuario",
+        font=("Segoe UI", 10, "bold"),
+        bg="#ef4444",
+        fg="white",
+        relief="flat",
+        cursor="hand2",
+        command=eliminar_empleado,
+    ).pack(side="left", padx=5, ipadx=10, ipady=6)
+
+    cargar_lista_empleados()
+
+  # Botón global para cambiar contraseña (disponible para cualquier rol en la barra superior o inferior)
+  btn_pass_frame = tk.Frame(root, bg="#f1f5f9")
+  btn_pass_frame.pack(side="bottom", anchor="e", padx=25, pady=5)
+
+  tk.Button(
+      btn_pass_frame,
+      text="🔑 Cambiar Mi Contraseña",
+      font=("Segoe UI", 9, "bold"),
+      bg="#475569",
+      fg="white",
+      relief="flat",
+      cursor="hand2",
+      command=lambda: CambiarPasswordVentana(root, usuario_actual),
+  ).pack(side="right", ipadx=8, ipady=4)
+
+  tk.Label(
+      root,
+      text=(
+          "Creado por Allender Guzman Rosa — Todos los derechos reservados ©"
+          " 2026"
+      ),
+      font=("Segoe UI", 9),
+      bg="#f1f5f9",
+      fg="#64748b",
+  ).pack(side="bottom", pady=5)
+
+  root.mainloop()
+
+
+# --- ARRANQUE PRINCIPAL ---
+if __name__ == "__main__":
+  root_login = tk.Tk()
+  app = LoginVentana(root_login)
+  root_login.mainloop()
